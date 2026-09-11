@@ -1,0 +1,3 @@
+# The helper validates operation, slug, and port again as root.
+kryezi-server ALL=(root) NOPASSWD: /usr/local/sbin/kryezi-site-routing apply *, /usr/local/sbin/kryezi-site-routing remove *
+

@@ -1,0 +1,4 @@
+interface:
+  display_name: "Modify Docker"
+  short_description: "Update existing Docker workloads safely"
+  default_prompt: "Use $modifydocker to inspect, change, and redeploy an existing Docker image or Compose-managed service safely."

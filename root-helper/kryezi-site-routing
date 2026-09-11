@@ -1,0 +1,193 @@
+#!/usr/bin/env python3
+from __future__ import annotations
+
+import fcntl
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from datetime import datetime, timezone
+from pathlib import Path
+
+
+BASE_DOMAIN = "kryezi.server"
+SERVER_IP = "192.168.178.42"
+FIRST_PORT = 8084
+LAST_PORT = 8999
+CADDYFILE = Path("/etc/caddy/Caddyfile")
+BACKUP_DIR = Path("/var/backups/kryezi-site-publisher")
+LOCKFILE = Path("/run/lock/kryezi-site-publisher.lock")
+TLS_CERT = "/etc/caddy/certs/kryezi.server.pem"
+TLS_KEY = "/etc/caddy/certs/kryezi.server-key.pem"
+SLUG_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
+
+
+def run(args: list[str]) -> str:
+    completed = subprocess.run(
+        args,
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C"},
+    )
+    return completed.stdout.strip()
+
+
+def validate_slug(raw: str) -> str:
+    slug = raw.strip().lower()
+    if not SLUG_RE.fullmatch(slug):
+        raise ValueError("invalid site slug")
+    return slug
+
+
+def validate_port(raw: str) -> int:
+    port = int(raw)
+    if not FIRST_PORT <= port <= LAST_PORT:
+        raise ValueError(f"port must be between {FIRST_PORT} and {LAST_PORT}")
+    return port
+
+
+def marker(slug: str, edge: str) -> str:
+    return f"# {edge} KRYEZI SITE {slug}"
+
+
+def route_block(slug: str, port: int) -> str:
+    domain = f"{slug}.{BASE_DOMAIN}"
+    return (
+        f"\n{marker(slug, 'BEGIN')}\n"
+        f"{domain} {{\n"
+        f"    reverse_proxy 127.0.0.1:{port}\n"
+        f"    tls {TLS_CERT} {TLS_KEY}\n"
+        f"}}\n"
+        f"{marker(slug, 'END')}\n"
+    )
+
+
+def remove_route(text: str, slug: str) -> tuple[str, bool]:
+    pattern = re.compile(
+        rf"\n?{re.escape(marker(slug, 'BEGIN'))}\n.*?\n{re.escape(marker(slug, 'END'))}\n?",
+        re.DOTALL,
+    )
+    updated, count = pattern.subn("\n", text)
+    return updated.rstrip() + "\n", count > 0
+
+
+def pihole_hosts() -> list[str]:
+    output = run(["/usr/bin/pihole-FTL", "--config", "dns.hosts"])
+    body = output.strip().removeprefix("[").removesuffix("]").strip()
+    if not body:
+        return []
+    return [item.strip().strip('"') for item in body.split(",") if item.strip()]
+
+
+def set_pihole_hosts(entries: list[str]) -> None:
+    run(["/usr/bin/pihole-FTL", "--config", "dns.hosts", json.dumps(entries)])
+
+
+def write_and_validate_caddy(text: str) -> Path:
+    fd, raw_path = tempfile.mkstemp(prefix="Caddyfile.", dir=str(CADDYFILE.parent), text=True)
+    temp_path = Path(raw_path)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(temp_path, 0o644)
+        run(["/usr/bin/caddy", "validate", "--config", str(temp_path)])
+        return temp_path
+    except Exception:
+        temp_path.unlink(missing_ok=True)
+        raise
+
+
+def install_caddy(temp_path: Path, previous: str) -> Path:
+    BACKUP_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    backup = BACKUP_DIR / f"Caddyfile.{stamp}"
+    backup.write_text(previous, encoding="utf-8")
+    backup.chmod(0o600)
+    os.replace(temp_path, CADDYFILE)
+    return backup
+
+
+def apply(slug: str, port: int) -> dict[str, object]:
+    domain = f"{slug}.{BASE_DOMAIN}"
+    previous_caddy = CADDYFILE.read_text(encoding="utf-8")
+    if re.search(rf"(?m)^{re.escape(domain)}\s*\{{", previous_caddy):
+        raise ValueError(f"route already exists for {domain}")
+    previous_hosts = pihole_hosts()
+    entry = f"{SERVER_IP} {domain}"
+    new_hosts = previous_hosts if entry in previous_hosts else [*previous_hosts, entry]
+    temp_path = write_and_validate_caddy(previous_caddy.rstrip() + "\n" + route_block(slug, port))
+    backup: Path | None = None
+    try:
+        set_pihole_hosts(new_hosts)
+        backup = install_caddy(temp_path, previous_caddy)
+        run(["/usr/bin/systemctl", "reload", "caddy"])
+    except Exception:
+        temp_path.unlink(missing_ok=True)
+        set_pihole_hosts(previous_hosts)
+        if backup is not None:
+            shutil.copy2(backup, CADDYFILE)
+            run(["/usr/bin/systemctl", "reload", "caddy"])
+        raise
+    return {"status": "applied", "domain": domain, "port": port, "backup": str(backup)}
+
+
+def remove(slug: str) -> dict[str, object]:
+    domain = f"{slug}.{BASE_DOMAIN}"
+    previous_caddy = CADDYFILE.read_text(encoding="utf-8")
+    updated_caddy, route_found = remove_route(previous_caddy, slug)
+    previous_hosts = pihole_hosts()
+    entry = f"{SERVER_IP} {domain}"
+    if not route_found:
+        return {"status": "already_absent", "domain": domain}
+    new_hosts = [item for item in previous_hosts if item != entry]
+    temp_path = write_and_validate_caddy(updated_caddy)
+    backup: Path | None = None
+    try:
+        set_pihole_hosts(new_hosts)
+        backup = install_caddy(temp_path, previous_caddy)
+        run(["/usr/bin/systemctl", "reload", "caddy"])
+    except Exception:
+        temp_path.unlink(missing_ok=True)
+        set_pihole_hosts(previous_hosts)
+        if backup is not None:
+            shutil.copy2(backup, CADDYFILE)
+            run(["/usr/bin/systemctl", "reload", "caddy"])
+        raise
+    return {"status": "removed", "domain": domain, "backup": str(backup)}
+
+
+def main() -> int:
+    if os.geteuid() != 0:
+        print("must run as root", file=sys.stderr)
+        return 1
+    if len(sys.argv) not in (3, 4):
+        print("usage: kryezi-site-routing apply SLUG PORT | remove SLUG", file=sys.stderr)
+        return 2
+    operation = sys.argv[1]
+    slug = validate_slug(sys.argv[2])
+    LOCKFILE.parent.mkdir(parents=True, exist_ok=True)
+    with LOCKFILE.open("a+", encoding="utf-8") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if operation == "apply" and len(sys.argv) == 4:
+            result = apply(slug, validate_port(sys.argv[3]))
+        elif operation == "remove" and len(sys.argv) == 3:
+            result = remove(slug)
+        else:
+            raise ValueError("invalid operation or argument count")
+    print(json.dumps(result))
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
+    except (ValueError, OSError, subprocess.SubprocessError) as exc:
+        print(f"routing helper failed: {exc}", file=sys.stderr)
+        raise SystemExit(1)

@@ -1,0 +1,4 @@
+interface:
+  display_name: "Budget Site Modifier"
+  short_description: "Modify and redeploy the budget site safely"
+  default_prompt: "Use $budgetmod to modify the budget site exactly as requested, preserve its data, and safely rebuild and redeploy it."

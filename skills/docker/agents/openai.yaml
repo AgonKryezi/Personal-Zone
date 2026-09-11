@@ -1,0 +1,4 @@
+interface:
+  display_name: "Docker Manager"
+  short_description: "Route and manage Docker workloads safely"
+  default_prompt: "Use $docker to classify and safely manage this Docker workload with the appropriate repository route."

@@ -1,0 +1,21 @@
+[Unit]
+Description=OpenAI Secure MCP Tunnel for Kryezi Site Publisher
+After=network-online.target docker.service caddy.service pihole-FTL.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=kryezi-server
+Group=kryezi-server
+EnvironmentFile=/etc/kryezi-site-publisher.env
+EnvironmentFile=/etc/kryezi-tunnel-client.env
+ExecStart=/usr/local/bin/tunnel-client run --profile kryezi-site-publisher
+Restart=on-failure
+RestartSec=5s
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/home/kryezi-server/.local/state/kryezi-site-publisher
+
+[Install]
+WantedBy=multi-user.target

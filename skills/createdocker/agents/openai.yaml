@@ -1,0 +1,4 @@
+interface:
+  display_name: "Create Docker"
+  short_description: "Create new Docker services safely"
+  default_prompt: "Use $createdocker to design and create a new Docker service with its Dockerfile or Compose configuration."

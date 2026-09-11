@@ -1,0 +1,4 @@
+interface:
+  display_name: "Test"
+  short_description: "Publish sites through the MCP workflow"
+  default_prompt: "Use $test to plan and deploy an allowed source directory as a kryezi.server site."

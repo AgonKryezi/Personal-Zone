@@ -1,0 +1,22 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "kryezi-site-publisher"
+version = "0.1.0"
+description = "Restricted MCP tools for Docker, Caddy, and Pi-hole site publication"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+  "mcp>=1.28.1,<2",
+]
+
+[project.optional-dependencies]
+dev = []
+
+[project.scripts]
+kryezi-site-publisher = "kryezi_site_publisher.server:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/kryezi_site_publisher"]
